@@ -1,6 +1,8 @@
-"""Simple Calorie Tracker for Pakistani meals.
-Streamlit UI + free Groq model for AI help. Data is saved in JSON files.
+"""Macrobite: a simple calorie and nutrition tracker for Pakistani meals.
+Streamlit UI + free Groq model (openai/gpt-oss-120b). Login required.
+Data is saved in JSON files.
 """
+import hmac
 import json
 import os
 import re
@@ -15,7 +17,7 @@ from groq import Groq
 # ----------------------------------------------------------------------------
 # Settings
 # ----------------------------------------------------------------------------
-MODEL = "llama-3.1-8b-instant"  # free Groq model (change here if Groq renames it)
+MODEL = "openai/gpt-oss-120b"  # Groq model (change here if Groq renames it)
 DATA_DIR = Path("data")
 DATA_DIR.mkdir(exist_ok=True)
 MEALS = ["Breakfast", "Lunch", "Dinner", "Snacks"]
@@ -173,31 +175,62 @@ def totals(entries):
 # ----------------------------------------------------------------------------
 # Groq AI helper (optional - the app works without it)
 # ----------------------------------------------------------------------------
-def get_key():
+def get_secret(name, default=None):
+    """Read from Streamlit Secrets first, then environment variables."""
     try:
-        return st.secrets["GROQ_API_KEY"]
+        return st.secrets[name]
     except Exception:
-        return os.environ.get("GROQ_API_KEY")
+        return os.environ.get(name, default)
 
 
 def ask_groq(system, user, as_json=False):
-    key = get_key()
+    key = get_secret("GROQ_API_KEY")
     if not key:
         return None
-    try:
-        kwargs = dict(
-            model=MODEL,
-            messages=[{"role": "system", "content": system},
-                      {"role": "user", "content": user}],
-            temperature=0.3,
-            max_tokens=300,
-        )
-        if as_json:
-            kwargs["response_format"] = {"type": "json_object"}
-        reply = Groq(api_key=key).chat.completions.create(**kwargs)
-        return reply.choices[0].message.content
-    except Exception:
-        return None
+    client = Groq(api_key=key)
+    messages = [{"role": "system", "content": system},
+                {"role": "user", "content": user}]
+    # gpt-oss is a reasoning model: keep reasoning short and allow enough tokens
+    for extra in ({"reasoning_effort": "low"}, {}):
+        try:
+            kwargs = dict(model=MODEL, messages=messages, temperature=0.3,
+                          max_completion_tokens=1500, **extra)
+            if as_json:
+                kwargs["response_format"] = {"type": "json_object"}
+            text = client.chat.completions.create(**kwargs).choices[0].message.content
+            if text:
+                return text
+        except Exception:
+            continue
+    return None
+
+
+# ----------------------------------------------------------------------------
+# Login (set APP_USER / APP_PASSWORD in Streamlit Secrets to override these)
+# ----------------------------------------------------------------------------
+APP_USER = get_secret("APP_USER", "MUM-18")
+APP_PASSWORD = get_secret("APP_PASSWORD", "4589@,12")
+
+
+def check_login():
+    if st.session_state.get("auth"):
+        return True
+    st.title("🥗 Macrobite")
+    st.caption("Calorie and nutrition tracker for everyday meals")
+    with st.form("login"):
+        username = st.text_input("Username")
+        password = st.text_input("Password", type="password")
+        if st.form_submit_button("Sign in"):
+            user_ok = hmac.compare_digest(username.strip().lower().encode(),
+                                          APP_USER.lower().encode())
+            pass_ok = hmac.compare_digest(password.encode(), APP_PASSWORD.encode())
+            if user_ok and pass_ok:
+                st.session_state["auth"] = True
+                st.session_state["user"] = APP_USER
+                st.rerun()
+            else:
+                st.error("The username or password is not correct. Please try again.")
+    return False
 
 
 # ----------------------------------------------------------------------------
@@ -264,7 +297,7 @@ def ai_fill():
         as_json=True,
     )
     try:
-        r = json.loads(reply)
+        r = json.loads(re.search(r"\{.*\}", reply, re.DOTALL).group(0))
         s["cf_grams"] = max(float(r["grams"]), 1.0)
         s["cf_kcal"] = max(float(r["kcal"]), 0.0)
         s["cf_p"] = max(float(r["protein"]), 0.0)
@@ -494,7 +527,7 @@ def page_dashboard(data):
 # ----------------------------------------------------------------------------
 # App
 # ----------------------------------------------------------------------------
-st.set_page_config(page_title="Calorie Tracker", page_icon="🥗", layout="centered")
+st.set_page_config(page_title="Macrobite", page_icon="🥗", layout="centered")
 
 # Large buttons. Colours come from the Streamlit theme, so light/dark both work.
 st.markdown(
@@ -509,13 +542,19 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-st.sidebar.title("🥗 Calorie Tracker")
-st.sidebar.text_input("Your name (keeps your data separate)", value="guest", key="user")
+if not check_login():
+    st.stop()
+
+st.sidebar.title("🥗 Macrobite")
+st.sidebar.write(f"Signed in as **{st.session_state['user']}**")
+if st.sidebar.button("Sign out"):
+    st.session_state.clear()
+    st.rerun()
 data = load_data()
 
 with st.sidebar.expander("Backup my data"):
     st.download_button("⬇️ Download backup", json.dumps(data, indent=2),
-                       file_name="calorie_backup.json", mime="application/json")
+                       file_name="macrobite_backup.json", mime="application/json")
     upload = st.file_uploader("Restore from a backup file", type="json")
     if upload and st.button("Restore"):
         try:
@@ -527,7 +566,7 @@ with st.sidebar.expander("Backup my data"):
         except Exception:
             st.error("That file doesn't look like a backup from this app.")
 
-st.title("🥗 Calorie Tracker")
+st.title("🥗 Macrobite")
 page = st.radio("Menu", ["📊 Dashboard", "🍽️ Food log", "➕ My foods", "👤 Profile"],
                 horizontal=True, label_visibility="collapsed")
 
